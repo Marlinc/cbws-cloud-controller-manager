@@ -2,6 +2,7 @@ package cbws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -20,9 +21,17 @@ const providerIDPrefix = ProviderName + "://"
 type instances struct {
 	project string
 	region  string
-	compute ComputeAPI
-	ports   PortAPI
+	// requireProviderID makes nodes without a provider ID an error instead of
+	// looking them up by name. See Config.DisableNodeNameFallback.
+	requireProviderID bool
+	compute           ComputeAPI
+	ports             PortAPI
 }
+
+// errNoProviderID is returned for a node without a provider ID when the
+// node name fallback is off. It is an error, not "not found", so the node
+// lifecycle controller never deletes such a node.
+var errNoProviderID = errors.New("node has no provider ID and the node name fallback is disabled")
 
 var _ cloudprovider.InstancesV2 = (*instances)(nil)
 
@@ -46,10 +55,13 @@ func parseProviderID(id string) (string, error) {
 
 // machineName returns the machine resource name for a node: from its provider
 // ID when it has one, else the node name as a machine in the configured
-// project.
+// project, unless that fallback is disabled.
 func (i *instances) machineName(node *v1.Node) (string, error) {
 	if node.Spec.ProviderID != "" {
 		return parseProviderID(node.Spec.ProviderID)
+	}
+	if i.requireProviderID {
+		return "", fmt.Errorf("node %s: %w", node.Name, errNoProviderID)
 	}
 	return "projects/" + i.project + "/machines/" + node.Name, nil
 }

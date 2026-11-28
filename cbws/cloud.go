@@ -37,6 +37,11 @@ type Config struct {
 	// Region is reported as topology.kubernetes.io/region. CBWS has no region
 	// concept, so by default it is derived from the zone: nl-ein-1 -> nl-ein.
 	Region string `yaml:"region"`
+	// DisableNodeNameFallback ignores nodes without a cbws:// provider ID
+	// instead of looking them up as a machine with the node's name. Set it
+	// when another cloud controller manager initializes some of the nodes,
+	// so that the two do not race for the nodes that have no provider ID yet.
+	DisableNodeNameFallback bool `yaml:"disableNodeNameFallback"`
 	// CredentialsFile is a service account key. Defaults to the SDK's default
 	// credentials: $CBWS_CREDENTIALS, $CBWS_ACCESS_TOKEN, or the metadata
 	// service of the machine the controller runs on.
@@ -130,10 +135,11 @@ func New(ctx context.Context, cfg Config) (*Cloud, error) {
 // NewWithAPIs builds the provider on the given APIs. Tests use it with fakes.
 func NewWithAPIs(cfg Config, compute ComputeAPI, ports PortAPI) *Cloud {
 	return &Cloud{instances: &instances{
-		project: cfg.Project,
-		region:  cfg.Region,
-		compute: compute,
-		ports:   ports,
+		project:           cfg.Project,
+		region:            cfg.Region,
+		requireProviderID: cfg.DisableNodeNameFallback,
+		compute:           compute,
+		ports:             ports,
 	}}
 }
 

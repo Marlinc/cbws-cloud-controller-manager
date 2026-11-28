@@ -2,6 +2,7 @@ package cbws
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"reflect"
 	"testing"
@@ -150,5 +151,30 @@ func TestAddressType(t *testing.T) {
 		if got := addressType(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("addressType(%s) = %s; want %s", addr, got, want)
 		}
+	}
+}
+
+func TestDisableNodeNameFallback(t *testing.T) {
+	c := newTestCloud()
+	c.instances.requireProviderID = true
+	inst, _ := c.InstancesV2()
+	ctx := context.Background()
+
+	// A node with a cbws provider ID still works.
+	if ok, err := inst.InstanceExists(ctx, newNode("x", "cbws://p/server-1")); !ok || err != nil {
+		t.Errorf("InstanceExists with provider ID = %v, %v; want true, nil", ok, err)
+	}
+	// A node without one is an error, never "does not exist": the lifecycle
+	// controller deletes nodes that do not exist.
+	ok, err := inst.InstanceExists(ctx, newNode("server-1", ""))
+	if ok || !errors.Is(err, errNoProviderID) {
+		t.Errorf("InstanceExists without provider ID = %v, %v; want false, errNoProviderID", ok, err)
+	}
+	if _, err := inst.InstanceMetadata(ctx, newNode("server-1", "")); !errors.Is(err, errNoProviderID) {
+		t.Errorf("InstanceMetadata without provider ID: err = %v; want errNoProviderID", err)
+	}
+	// A node of another provider is an error too.
+	if ok, err := inst.InstanceExists(ctx, newNode("other-1", "example://zone-a/vm-1")); ok || err == nil {
+		t.Errorf("InstanceExists with another provider ID = %v, %v; want false, error", ok, err)
 	}
 }

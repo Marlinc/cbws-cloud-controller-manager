@@ -46,10 +46,23 @@ k3s server --disable-cloud-controller \
 ```
 
 A node without a provider ID is looked up as a machine with the node's name in
-the configured project.
+the configured project, unless `disableNodeNameFallback` is set.
 
 CBWS machines have no labels, so the controller cannot tell the machines of
 two clusters apart. Use one project per cluster.
+
+## Clusters with another cloud controller manager
+
+The controller can run next to another cloud controller manager, for example
+when only some nodes are CBWS compute machines. Set
+`disableNodeNameFallback: true` and give every CBWS node its provider ID on the
+kubelet. The controller then:
+
+- initializes and removes only nodes with a `cbws://` provider ID;
+- returns an error for nodes of other providers and for nodes without a
+  provider ID, so it never changes or deletes them.
+
+Each controller logs errors for the nodes of the other. That is expected.
 
 ## Requirements
 
@@ -84,6 +97,7 @@ Pass a YAML file with `--cloud-config`. All fields are optional.
 project: my-project       # default: $CBWS_PROJECT, then the metadata service
 region: nl-ein            # default: derived from the zone
 credentialsFile: /etc/cbws/key.json
+disableNodeNameFallback: false  # true: ignore nodes without a cbws:// provider ID
 ```
 
 ## Development
