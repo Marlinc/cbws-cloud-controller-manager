@@ -122,6 +122,27 @@ federation. It needs these repository variables:
 | `CBWS_E2E_SERVICE_ACCOUNT` | The service account of the server machine. The controller uses it, so it needs read access to machines and ports. |
 | `CBWS_E2E_IMAGE` | The Ubuntu image or image family for the test machines, such as `projects/<project>/families/<family>` |
 
+The `managed-join` job runs [`TestManagedJoin`](e2e/join_test.go). It joins a
+machine to an existing kubeadm cluster whose other nodes belong to another
+cloud controller manager, runs this controller next to it with
+`disableNodeNameFallback`, and checks that it initializes and removes only its
+own node. It reaches the cluster through a kubeconfig from
+`cbws k8s clusters get-kubeconfig`. Runs are serialized, because they share
+the cluster. The `publish` job pushes the image after both e2e jobs pass on
+`main`. These jobs need:
+
+| Variable | Value |
+|---|---|
+| `CBWS_JOIN_PROJECT` | The project of the cluster |
+| `CBWS_JOIN_CLUSTER` | The cluster name |
+| `CBWS_JOIN_CREATE_METADATA` | Optional `key=value[,key=value]` pairs sent with `CreateMachine` |
+| `CBWS_JOIN_IMAGE` | Optional image with kubeadm and the kubelet installed. `{version}` becomes the cluster version, such as `v1.35.6`. Without it, the test installs them on `CBWS_E2E_IMAGE`. |
+| `CBWS_REGISTRY_IMAGE` | Image to push, such as `<registry>/<project>/<repository>/cbws-cloud-controller-manager` |
+
+On the join project, the CI service account needs `roles/owner`,
+`services/k8s.cbws.cloud/roles/cluster-admin-access` and
+`services/registry.cbws.cloud/roles/writer`.
+
 ## License
 
 Apache-2.0

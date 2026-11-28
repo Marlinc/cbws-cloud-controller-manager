@@ -127,8 +127,13 @@ curl -sfL https://get.k3s.io | %s sh -s - %s
 // field alone does not install the key. The Packer plugin does the same.
 func withSSHKey(t *testing.T, script, authorizedKey string) string {
 	t.Helper()
-	cloudConfig := fmt.Sprintf("#cloud-config\nssh_authorized_keys:\n  - %q\nmerge_how: %q\n",
-		authorizedKey, "list(append)+dict(no_replace,recurse_list)+str()")
+	// Without a key the cloud-config part is empty. The userdata stays
+	// multipart either way, so both cases take the same path.
+	cloudConfig := "#cloud-config\n"
+	if authorizedKey != "" {
+		cloudConfig = fmt.Sprintf("#cloud-config\nssh_authorized_keys:\n  - %q\nmerge_how: %q\n",
+			authorizedKey, "list(append)+dict(no_replace,recurse_list)+str()")
+	}
 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)

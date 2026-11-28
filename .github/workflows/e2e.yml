@@ -47,7 +47,7 @@ jobs:
           install-cli: "true"
 
       - name: Test
-        run: go test -tags e2e -timeout 45m -v ./e2e/
+        run: go test -tags e2e -run TestK3s -timeout 45m -v ./e2e/
 
       # The test deletes its machines itself. This catches a cancelled job.
       - name: Clean up machines
@@ -58,3 +58,94 @@ jobs:
               cbws -p "$CBWS_PROJECT" compute machines delete "$m"
             fi
           done
+
+  # Joins a CBWS compute machine to an existing kubeadm cluster whose other
+  # nodes belong to another cloud controller manager, and runs this controller
+  # next to it. See TestManagedJoin.
+  managed-join:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # One run at a time: all runs share the cluster.
+    concurrency:
+      group: e2e-managed-join
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CBWS_JOIN_PROJECT: ${{ vars.CBWS_JOIN_PROJECT }}
+      CBWS_JOIN_CREATE_METADATA: ${{ vars.CBWS_JOIN_CREATE_METADATA }}
+      CBWS_JOIN_KUBECONFIG: ${{ github.workspace }}/join.kubeconfig
+      CBWS_JOIN_PREFIX: ccm-join-${{ github.run_id }}-${{ github.run_attempt }}
+      CBWS_JOIN_IMAGE: ${{ vars.CBWS_JOIN_IMAGE }}
+      CBWS_E2E_IMAGE: ${{ vars.CBWS_E2E_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: Marlinc/cbws-auth-action@81f1f1e46e88155dad88ba4ede3b1c4a2f19eceb # v0.1.0
+        with:
+          workload-identity-provider: ${{ vars.CBWS_PROVIDER }}
+          service-account: ${{ vars.CBWS_SERVICE_ACCOUNT }}
+          project: ${{ vars.CBWS_JOIN_PROJECT }}
+          install-cli: "true"
+
+      # The kubeconfig authenticates through the CBWS CLI, with the
+      # credentials of the step above.
+      - name: Get kubeconfig
+        env:
+          CLUSTER: ${{ vars.CBWS_JOIN_CLUSTER }}
+        run: |
+          cbws -p "$CBWS_JOIN_PROJECT" k8s clusters get-kubeconfig "$CLUSTER" > "$CBWS_JOIN_KUBECONFIG"
+          kubectl --kubeconfig "$CBWS_JOIN_KUBECONFIG" version
+
+      - name: Test
+        run: go test -tags e2e -run TestManagedJoin -timeout 35m -v ./e2e/
+
+      # The test cleans up itself. This catches a cancelled job.
+      - name: Clean up
+        if: always()
+        run: |
+          m="$CBWS_JOIN_PREFIX-node"
+          if cbws -p "$CBWS_JOIN_PROJECT" compute machines get "$m" >/dev/null 2>&1; then
+            cbws -p "$CBWS_JOIN_PROJECT" compute machines delete "$m"
+          fi
+          if [ -f "$CBWS_JOIN_KUBECONFIG" ]; then
+            kubectl --kubeconfig "$CBWS_JOIN_KUBECONFIG" delete node "$m" --ignore-not-found
+          fi
+
+  # Pushes the image to the CBWS registry after both e2e jobs pass on main.
+  publish:
+    needs: [k3s, managed-join]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE: ${{ vars.CBWS_REGISTRY_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Marlinc/cbws-auth-action@81f1f1e46e88155dad88ba4ede3b1c4a2f19eceb # v0.1.0
+        id: auth
+        with:
+          workload-identity-provider: ${{ vars.CBWS_PROVIDER }}
+          service-account: ${{ vars.CBWS_SERVICE_ACCOUNT }}
+          create-access-token: "true"
+
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ steps.auth.outputs.access-token }}
+        run: printf '%s' "$TOKEN" | docker login "${IMAGE%%/*}" -u oauth2accesstoken --password-stdin
+
+      - name: Build and push
+        run: |
+          docker build --build-arg "VERSION=${GITHUB_SHA::12}" -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:main" .
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:main"

@@ -22,6 +22,9 @@ type machines struct {
 	t       *testing.T
 	project string
 	client  *computesdk.Client
+	// createMetadata is sent as gRPC metadata with CreateMachine, as
+	// key/value pairs.
+	createMetadata []string
 }
 
 func withIdempotencyKey(ctx context.Context) context.Context {
@@ -39,7 +42,11 @@ func (m *machines) create(ctx context.Context, id string, machine *computepb.Mac
 	name := m.name(id)
 	m.t.Logf("creating machine %s", name)
 
-	op, err := m.client.UnderlyingClient().CreateMachine(withIdempotencyKey(ctx), &computepb.CreateMachineRequest{
+	callCtx := withIdempotencyKey(ctx)
+	if len(m.createMetadata) > 0 {
+		callCtx = metadata.AppendToOutgoingContext(callCtx, m.createMetadata...)
+	}
+	op, err := m.client.UnderlyingClient().CreateMachine(callCtx, &computepb.CreateMachineRequest{
 		Parent:    "projects/" + m.project,
 		MachineId: id,
 		Machine:   machine,
