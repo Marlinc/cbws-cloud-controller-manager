@@ -1,0 +1,124 @@
+# CBWS cloud controller manager.
+#
+# By default the controller authenticates as the service account of the
+# control-plane machine it runs on, through the CBWS metadata service. That
+# service account needs read access to compute machines and VPC ports in the
+# cluster's project. To use a key file instead, mount it and set
+# CBWS_CREDENTIALS.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cbws-cloud-controller-manager
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system:cbws-cloud-controller-manager
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch, update]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, update, patch, delete]
+  - apiGroups: [""]
+    resources: [nodes/status]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, get]
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: system:cbws-cloud-controller-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:cbws-cloud-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: cbws-cloud-controller-manager
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cbws-cloud-controller-manager:apiserver-authentication-reader
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: cbws-cloud-controller-manager
+    namespace: kube-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cbws-cloud-controller-manager
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: cbws-cloud-controller-manager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cbws-cloud-controller-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cbws-cloud-controller-manager
+    spec:
+      serviceAccountName: cbws-cloud-controller-manager
+      priorityClassName: system-cluster-critical
+      # Host network: the controller must run before the CNI is ready, and it
+      # reaches the metadata service of the control-plane machine.
+      hostNetwork: true
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+      tolerations:
+        - key: node.cloudprovider.kubernetes.io/uninitialized
+          value: "true"
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          effect: NoSchedule
+        - key: node.kubernetes.io/not-ready
+          effect: NoSchedule
+        - key: CriticalAddonsOnly
+          operator: Exists
+      containers:
+        - name: cloud-controller-manager
+          image: ghcr.io/marlinc/cbws-cloud-controller-manager:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --cloud-provider=cbws
+            - --controllers=cloud-node,cloud-node-lifecycle
+            - --leader-elect=true
+            - --leader-elect-resource-name=cbws-cloud-controller-manager
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

@@ -1,0 +1,113 @@
+# CBWS cloud controller manager
+
+A Kubernetes [cloud controller manager](https://kubernetes.io/docs/concepts/architecture/cloud-controller/)
+for [CBWS](https://cbws.cloud) compute machines.
+
+Status: prototype. The CBWS APIs it uses are `v1alpha1` and can change.
+
+## What it does
+
+It implements the `InstancesV2` interface and runs two controllers:
+
+- **cloud-node** initializes new nodes. It sets the provider ID, the node
+  addresses and these labels, and removes the
+  `node.cloudprovider.kubernetes.io/uninitialized` taint:
+  - `node.kubernetes.io/instance-type`, such as `g4.2`
+  - `topology.kubernetes.io/zone`, such as `nl-ein-1`
+  - `topology.kubernetes.io/region`, derived from the zone (`nl-ein`) or set
+    in the config
+- **cloud-node-lifecycle** deletes the Node object when its machine is
+  deleted, and marks nodes of stopped or suspended machines as shut down.
+
+Node addresses come from the machine's VPC ports and from the machine itself.
+The type depends on the address, not on where it comes from:
+
+| Type | Addresses |
+|---|---|
+| `InternalIP` | Not routable on the internet: RFC 1918, `100.64.0.0/10`, IPv6 ULA (`fc00::/7`), link-local |
+| `ExternalIP` | All other addresses, including a global IPv6 address on a VPC port |
+| `Hostname` | The machine's hostname |
+
+It does not implement load balancers or routes, because CBWS has no public API
+for them. Use MetalLB, kube-vip or Cilium for `LoadBalancer` services, and a
+CNI that does not need cloud routes.
+
+## Provider IDs
+
+Provider IDs have the form `cbws://<project>/<machine>`. Set it on the kubelet
+with `--provider-id`, so that the controller finds the machine without
+guessing. [`deploy/provider-id.sh`](deploy/provider-id.sh) prints it from the
+[metadata service](https://docs.cbws.cloud/compute/metadata/):
+
+```sh
+k3s server --disable-cloud-controller \
+  --kubelet-arg=cloud-provider=external \
+  --kubelet-arg=provider-id=$(./provider-id.sh)
+```
+
+A node without a provider ID is looked up as a machine with the node's name in
+the configured project.
+
+CBWS machines have no labels, so the controller cannot tell the machines of
+two clusters apart. Use one project per cluster.
+
+## Requirements
+
+- **Machine types:** `provider-id.sh` and metadata credentials need the
+  [metadata service](https://docs.cbws.cloud/compute/metadata/). The e2e test
+  runs on `s2` machine types.
+- **Permissions:** the controller's service account needs these permissions
+  on the project. `roles/viewer` includes them.
+  - `compute.cbws.cloud/Machine/get`
+  - `vpc.cbws.cloud/Port/list`
+
+## Install
+
+1. Give the control-plane machines a service account with the permissions
+   above.
+2. Run the kubelets with `--cloud-provider=external` and a provider ID.
+3. Apply the manifest:
+
+   ```sh
+   kubectl apply -f deploy/cbws-cloud-controller-manager.yaml
+   ```
+
+The controller authenticates through the metadata service of the machine it
+runs on. To use a service account key instead, mount it and set
+`CBWS_CREDENTIALS` to its path.
+
+### Configuration
+
+Pass a YAML file with `--cloud-config`. All fields are optional.
+
+```yaml
+project: my-project       # default: $CBWS_PROJECT, then the metadata service
+region: nl-ein            # default: derived from the zone
+credentialsFile: /etc/cbws/key.json
+```
+
+## Development
+
+```sh
+go test ./...
+```
+
+The end-to-end test creates a k3s cluster of two machines in a real CBWS
+project, deploys the controller, checks that both nodes are initialized,
+deletes the agent machine, and checks that its node is removed. See
+[`e2e/k3s_test.go`](e2e/k3s_test.go) for how to run it.
+
+The [e2e workflow](.github/workflows/e2e.yml) runs it with workload identity
+federation. It needs these repository variables:
+
+| Variable | Value |
+|---|---|
+| `CBWS_PROVIDER` | The workload identity provider |
+| `CBWS_SERVICE_ACCOUNT` | The CI service account. It creates and deletes machines, and needs `actAs` on the e2e service account. |
+| `CBWS_PROJECT` | The project for the test machines |
+| `CBWS_E2E_SERVICE_ACCOUNT` | The service account of the server machine. The controller uses it, so it needs read access to machines and ports. |
+| `CBWS_E2E_IMAGE` | The Ubuntu image or image family for the test machines, such as `projects/<project>/families/<family>` |
+
+## License
+
+Apache-2.0

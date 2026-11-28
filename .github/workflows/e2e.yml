@@ -1,0 +1,60 @@
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  k3s:
+    # Pull requests from forks don't get an OIDC token.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CBWS_E2E_PREFIX: ccm-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      CBWS_E2E_SERVICE_ACCOUNT: ${{ vars.CBWS_E2E_SERVICE_ACCOUNT }}
+      CBWS_E2E_IMAGE: ${{ vars.CBWS_E2E_IMAGE }}
+      CCM_IMAGE_TAR: ${{ github.workspace }}/ccm.tar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build image
+        run: |
+          docker build -t ghcr.io/marlinc/cbws-cloud-controller-manager:e2e .
+          docker save -o "$CCM_IMAGE_TAR" ghcr.io/marlinc/cbws-cloud-controller-manager:e2e
+
+      - uses: Marlinc/cbws-auth-action@81f1f1e46e88155dad88ba4ede3b1c4a2f19eceb # v0.1.0
+        with:
+          workload-identity-provider: ${{ vars.CBWS_PROVIDER }}
+          service-account: ${{ vars.CBWS_SERVICE_ACCOUNT }}
+          project: ${{ vars.CBWS_PROJECT }}
+          install-cli: "true"
+
+      - name: Test
+        run: go test -tags e2e -timeout 45m -v ./e2e/
+
+      # The test deletes its machines itself. This catches a cancelled job.
+      - name: Clean up machines
+        if: always()
+        run: |
+          for m in "$CBWS_E2E_PREFIX-server" "$CBWS_E2E_PREFIX-agent"; do
+            if cbws -p "$CBWS_PROJECT" compute machines get "$m" >/dev/null 2>&1; then
+              cbws -p "$CBWS_PROJECT" compute machines delete "$m"
+            fi
+          done
