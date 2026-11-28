@@ -93,10 +93,14 @@ login. CI publishes it as `:vX.Y.Z` for each release tag, and as `:main` and
 
 1. Set the image tag in `deploy/cbws-cloud-controller-manager.yaml` to the new
    version, and merge that to `main`.
-2. Tag the commit with the version, such as `v0.1.0`, and push the tag.
+2. Tag the head of `main` with the version, such as `v0.1.0`, and push the
+   tag.
+3. Run the `e2e` workflow on `main` with that version.
 
-The tag runs all end-to-end tests. Only when they pass, the `publish` job
-checks that the manifest uses the tag's image and pushes it.
+The run does all end-to-end tests. Only when they pass, the `publish` job
+checks that the tag points at the tested commit and that the manifest uses
+the tag's image, and pushes it. Pushing the tag alone does not publish: a tag
+push has its own OIDC subject, which the CI service account does not trust.
 
 The controller authenticates through the metadata service of the machine it
 runs on. To use a service account key instead, mount it and set

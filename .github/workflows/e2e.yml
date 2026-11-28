@@ -3,9 +3,17 @@ name: e2e
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  # A run on main with a version publishes that release. Releases are not
+  # triggered by tag pushes, because a tag push has its own OIDC subject,
+  # which the workload identity binding of the CI service account does not
+  # match.
   workflow_dispatch:
+    inputs:
+      version:
+        description: Release to publish, such as v0.1.0. Its tag must point at the commit of the run.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -165,12 +173,13 @@ jobs:
             kubectl --kubeconfig "$CBWS_JOIN_KUBECONFIG" delete node "$m" --ignore-not-found
           fi
 
-  # Pushes the image to the CBWS registry after both e2e jobs pass on main.
-  # On main it pushes :<sha> and :main. On a tag vX.Y.Z it pushes :vX.Y.Z and
-  # :<sha>, after checking that the manifest at that tag uses that image.
+  # Pushes the image to the CBWS registry after all e2e jobs pass on main.
+  # A push to main publishes :<sha> and :main. A manual run on main with a
+  # version publishes :vX.Y.Z and :<sha>, after checking that the tag points
+  # at the commit and that the manifest uses that image.
   publish:
     needs: [k3s, kubeadm, managed-join]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.version != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -195,15 +204,26 @@ jobs:
 
       - name: Choose tags
         id: tags
+        env:
+          RELEASE: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            want="image: $IMAGE:$GITHUB_REF_NAME"
-            if ! grep -qF "$want" deploy/cbws-cloud-controller-manager.yaml; then
-              echo "::error::deploy/cbws-cloud-controller-manager.yaml does not use $IMAGE:$GITHUB_REF_NAME"
+          if [ -n "$RELEASE" ]; then
+            if ! printf '%s' "$RELEASE" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::version $RELEASE is not of the form vX.Y.Z"
               exit 1
             fi
-            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "tags=$GITHUB_REF_NAME $GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            git fetch --no-tags origin "refs/tags/$RELEASE:refs/tags/$RELEASE"
+            tagged=$(git rev-parse "$RELEASE^{commit}")
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::tag $RELEASE points at $tagged, not at the tested commit $GITHUB_SHA"
+              exit 1
+            fi
+            if ! grep -qF "image: $IMAGE:$RELEASE" deploy/cbws-cloud-controller-manager.yaml; then
+              echo "::error::deploy/cbws-cloud-controller-manager.yaml does not use $IMAGE:$RELEASE"
+              exit 1
+            fi
+            echo "version=$RELEASE" >> "$GITHUB_OUTPUT"
+            echo "tags=$RELEASE $GITHUB_SHA" >> "$GITHUB_OUTPUT"
           else
             echo "version=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
             echo "tags=$GITHUB_SHA main" >> "$GITHUB_OUTPUT"
