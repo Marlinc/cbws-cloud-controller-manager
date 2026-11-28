@@ -3,6 +3,7 @@ name: e2e
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -47,13 +48,59 @@ jobs:
           install-cli: "true"
 
       - name: Test
-        run: go test -tags e2e -run TestK3s -timeout 45m -v ./e2e/
+        run: go test -tags e2e -run '^TestK3s$' -timeout 45m -v ./e2e/
 
       # The test deletes its machines itself. This catches a cancelled job.
       - name: Clean up machines
         if: always()
         run: |
           for m in "$CBWS_E2E_PREFIX-server" "$CBWS_E2E_PREFIX-agent"; do
+            if cbws -p "$CBWS_PROJECT" compute machines get "$m" >/dev/null 2>&1; then
+              cbws -p "$CBWS_PROJECT" compute machines delete "$m"
+            fi
+          done
+
+  # The same test with a kubeadm cluster. See TestKubeadm.
+  kubeadm:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CBWS_E2E_PREFIX: ccm-kubeadm-${{ github.run_id }}-${{ github.run_attempt }}
+      CBWS_E2E_SERVICE_ACCOUNT: ${{ vars.CBWS_E2E_SERVICE_ACCOUNT }}
+      CBWS_E2E_IMAGE: ${{ vars.CBWS_E2E_IMAGE }}
+      CBWS_KUBEADM_IMAGE: ${{ vars.CBWS_KUBEADM_IMAGE }}
+      CCM_IMAGE_TAR: ${{ github.workspace }}/ccm.tar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build image
+        run: |
+          docker build -t ghcr.io/marlinc/cbws-cloud-controller-manager:e2e .
+          docker save -o "$CCM_IMAGE_TAR" ghcr.io/marlinc/cbws-cloud-controller-manager:e2e
+
+      - uses: Marlinc/cbws-auth-action@81f1f1e46e88155dad88ba4ede3b1c4a2f19eceb # v0.1.0
+        with:
+          workload-identity-provider: ${{ vars.CBWS_PROVIDER }}
+          service-account: ${{ vars.CBWS_SERVICE_ACCOUNT }}
+          project: ${{ vars.CBWS_PROJECT }}
+          install-cli: "true"
+
+      - name: Test
+        run: go test -tags e2e -run '^TestKubeadm$' -timeout 45m -v ./e2e/
+
+      # The test deletes its machines itself. This catches a cancelled job.
+      - name: Clean up machines
+        if: always()
+        run: |
+          for m in "$CBWS_E2E_PREFIX-cp" "$CBWS_E2E_PREFIX-worker"; do
             if cbws -p "$CBWS_PROJECT" compute machines get "$m" >/dev/null 2>&1; then
               cbws -p "$CBWS_PROJECT" compute machines delete "$m"
             fi
@@ -104,7 +151,7 @@ jobs:
           kubectl --kubeconfig "$CBWS_JOIN_KUBECONFIG" version
 
       - name: Test
-        run: go test -tags e2e -run TestManagedJoin -timeout 35m -v ./e2e/
+        run: go test -tags e2e -run '^TestManagedJoin$' -timeout 35m -v ./e2e/
 
       # The test cleans up itself. This catches a cancelled job.
       - name: Clean up
@@ -119,9 +166,11 @@ jobs:
           fi
 
   # Pushes the image to the CBWS registry after both e2e jobs pass on main.
+  # On main it pushes :<sha> and :main. On a tag vX.Y.Z it pushes :vX.Y.Z and
+  # :<sha>, after checking that the manifest at that tag uses that image.
   publish:
-    needs: [k3s, managed-join]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [k3s, kubeadm, managed-join]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -144,8 +193,31 @@ jobs:
           TOKEN: ${{ steps.auth.outputs.access-token }}
         run: printf '%s' "$TOKEN" | docker login "${IMAGE%%/*}" -u oauth2accesstoken --password-stdin
 
-      - name: Build and push
+      - name: Choose tags
+        id: tags
         run: |
-          docker build --build-arg "VERSION=${GITHUB_SHA::12}" -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:main" .
-          docker push "$IMAGE:$GITHUB_SHA"
-          docker push "$IMAGE:main"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            want="image: $IMAGE:$GITHUB_REF_NAME"
+            if ! grep -qF "$want" deploy/cbws-cloud-controller-manager.yaml; then
+              echo "::error::deploy/cbws-cloud-controller-manager.yaml does not use $IMAGE:$GITHUB_REF_NAME"
+              exit 1
+            fi
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "tags=$GITHUB_REF_NAME $GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+            echo "tags=$GITHUB_SHA main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          docker build --build-arg "VERSION=$VERSION" -t "$IMAGE:build" .
+          for tag in $TAGS; do
+            docker tag "$IMAGE:build" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:build")
+          echo "Pushed $TAGS as $digest" >> "$GITHUB_STEP_SUMMARY"

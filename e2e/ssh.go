@@ -107,13 +107,14 @@ func runUntil(ctx context.Context, t *testing.T, c *ssh.Client, cmd string) stri
 	}
 }
 
-// progress logs the first failure of a retry loop and then one every 30s,
-// so a slow step shows in the log instead of looking like a hang.
+// progress logs the state of a retry loop when it changes, and otherwise
+// every 30s, so a slow step shows in the log instead of looking like a hang.
 type progress struct {
-	t     *testing.T
-	what  string
-	start time.Time
-	last  time.Time
+	t       *testing.T
+	what    string
+	start   time.Time
+	last    time.Time
+	lastMsg string
 }
 
 func newProgress(t *testing.T, what string) *progress {
@@ -121,13 +122,16 @@ func newProgress(t *testing.T, what string) *progress {
 }
 
 func (p *progress) log(err error) {
-	if !p.last.IsZero() && time.Since(p.last) < 30*time.Second {
-		return
-	}
-	p.last = time.Now()
-	msg := err.Error()
+	p.state(err.Error())
+}
+
+func (p *progress) state(msg string) {
 	if i := strings.IndexByte(msg, '\n'); i >= 0 {
 		msg = msg[:i]
 	}
+	if msg == p.lastMsg && time.Since(p.last) < 30*time.Second {
+		return
+	}
+	p.last, p.lastMsg = time.Now(), msg
 	p.t.Logf("%s (%s): %s", p.what, time.Since(p.start).Round(time.Second), msg)
 }

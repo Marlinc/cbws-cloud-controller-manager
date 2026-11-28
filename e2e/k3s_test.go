@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/textproto"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +40,8 @@ import (
 )
 
 const (
-	ccmImage      = "ghcr.io/marlinc/cbws-cloud-controller-manager:e2e"
-	manifestImage = "ghcr.io/marlinc/cbws-cloud-controller-manager:latest"
-	sshUser       = "ubuntu"
+	ccmImage = "ghcr.io/marlinc/cbws-cloud-controller-manager:e2e"
+	sshUser  = "ubuntu"
 )
 
 type config struct {
@@ -220,15 +220,12 @@ func TestK3s(t *testing.T) {
 	if _, err := run(sc, "sudo k3s ctr -n k8s.io images import -", tar); err != nil {
 		t.Fatal(err)
 	}
-	manifest := strings.ReplaceAll(readFile(t, "../deploy/cbws-cloud-controller-manager.yaml"), manifestImage, ccmImage)
-	if !strings.Contains(manifest, ccmImage) {
-		t.Fatalf("manifest has no image %s to replace", manifestImage)
-	}
+	manifest := testManifest(t)
 	if _, err := run(sc, "sudo k3s kubectl apply -f -", strings.NewReader(manifest)); err != nil {
 		t.Fatal(err)
 	}
 
-	kube := kubeClient(sshCtx, t, sc)
+	kube := kubeClient(sshCtx, t, sc, "/etc/rancher/k3s/k3s.yaml")
 
 	// Agent, with no service account.
 	agent := ms.create(ctx, agentID, &computepb.Machine{
@@ -257,10 +254,10 @@ func errOrEmpty(err error) any {
 // kubeClient returns a client that reaches the API server through the SSH
 // connection, so the test does not depend on 6443 being reachable or on the
 // certificate's SANs.
-func kubeClient(ctx context.Context, t *testing.T, sc *ssh.Client) kubernetes.Interface {
+func kubeClient(ctx context.Context, t *testing.T, sc *ssh.Client, path string) kubernetes.Interface {
 	t.Helper()
 	// Retry until the kubeconfig parses: an empty read is not an answer.
-	const cmd = "sudo cat /etc/rancher/k3s/k3s.yaml"
+	cmd := "sudo cat " + path
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	p := newProgress(t, "reading kubeconfig")
@@ -304,18 +301,22 @@ func waitInitialized(ctx context.Context, t *testing.T, kube kubernetes.Interfac
 	defer cancel()
 
 	var problem string
+	p := newProgress(t, "waiting for node "+nodeName+" to be initialized")
 	for {
 		n, err := kube.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 		switch {
+		case apierrors.IsNotFound(err):
+			problem = "not registered yet"
 		case err != nil:
 			problem = err.Error()
 		default:
 			problem = checkNode(n, wantID, zone, instanceType)
 		}
 		if problem == "" {
-			t.Logf("node %s is initialized: %s %v", nodeName, n.Spec.ProviderID, n.Status.Addresses)
+			t.Logf("node %s is initialized after %s: %s %v", nodeName, time.Since(p.start).Round(time.Second), n.Spec.ProviderID, n.Status.Addresses)
 			return
 		}
+		p.state(problem)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("node %s not initialized: %s", nodeName, problem)
@@ -355,11 +356,17 @@ func waitNodeGone(ctx context.Context, t *testing.T, kube kubernetes.Interface, 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	p := newProgress(t, "waiting for node "+nodeName+" to be removed")
 	for {
-		_, err := kube.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+		n, err := kube.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			t.Logf("node %s was removed", nodeName)
+			t.Logf("node %s was removed after %s", nodeName, time.Since(p.start).Round(time.Second))
 			return
+		}
+		if err != nil {
+			p.log(err)
+		} else {
+			p.state("still present, Ready=" + readyStatus(n))
 		}
 		select {
 		case <-ctx.Done():
@@ -367,4 +374,27 @@ func waitNodeGone(ctx context.Context, t *testing.T, kube kubernetes.Interface, 
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+func readyStatus(n *v1.Node) string {
+	for _, c := range n.Status.Conditions {
+		if c.Type == v1.NodeReady {
+			return string(c.Status)
+		}
+	}
+	return "unknown"
+}
+
+// manifestImageLine matches the controller's image in the install manifest.
+var manifestImageLine = regexp.MustCompile(`(?m)^(\s+image: ).*cbws-cloud-controller-manager:.*$`)
+
+// testManifest returns the install manifest with the image the test loaded
+// into the cluster, whatever released image the manifest names.
+func testManifest(t *testing.T) string {
+	t.Helper()
+	m := readFile(t, "../deploy/cbws-cloud-controller-manager.yaml")
+	if n := len(manifestImageLine.FindAllString(m, -1)); n != 1 {
+		t.Fatalf("the manifest has %d controller image lines, want 1", n)
+	}
+	return manifestImageLine.ReplaceAllString(m, "${1}"+ccmImage)
 }

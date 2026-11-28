@@ -79,14 +79,18 @@ func TestManagedJoin(t *testing.T) {
 	image := strings.ReplaceAll(imageTemplate, "{version}", version.GitVersion)
 	t.Logf("cluster version %s, image %s", version.GitVersion, image)
 
-	// Nodes of the other provider, to check later that they are untouched.
-	others := otherNodes(ctx, t, kube)
-	t.Logf("%d nodes of other providers", len(others))
+	// Stable nodes of the other provider, to check later that they are
+	// untouched.
+	others := stableForeignNodes(ctx, t, kube)
+	if len(others) == 0 {
+		t.Fatal("the cluster has no stable nodes of another provider to check")
+	}
+	t.Logf("%d stable nodes of other providers", len(others))
 
 	endpoint, caHash := clusterInfo(ctx, t, kube)
 	token := bootstrapToken(ctx, t, kube)
 
-	startCCM(ctx, t, kubeconfig, project)
+	ccmLog := startCCM(ctx, t, kubeconfig, project)
 
 	client, err := computesdk.NewClient(ctx, project)
 	if err != nil {
@@ -117,19 +121,105 @@ func TestManagedJoin(t *testing.T) {
 	ms.delete(ctx, id)
 	waitNodeGone(ctx, t, kube, m.GetHostname())
 
-	for name, providerID := range others {
+	// The controller takes part in node deletion and address updates, so
+	// every stable foreign node must still exist, unchanged.
+	for name, before := range others {
 		n, err := kube.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue // scaled down meanwhile, not our doing
-		}
 		if err != nil {
-			t.Errorf("reading node %s: %v", name, err)
+			t.Errorf("node %s of another provider: %v", name, err)
 			continue
 		}
-		if n.Spec.ProviderID != providerID {
-			t.Errorf("node %s provider ID changed from %q to %q", name, providerID, n.Spec.ProviderID)
+		if diff := foreignNodeDiff(before, snapshotNode(n)); diff != "" {
+			t.Errorf("node %s of another provider changed: %s", name, diff)
 		}
 	}
+
+	// Independent of timing: the controller must not have deleted any node
+	// but its own.
+	for _, line := range deletedNodes(t, ccmLog) {
+		if line != m.GetHostname() {
+			t.Errorf("the controller deleted node %s, which is not its own", line)
+		}
+	}
+}
+
+// cloudLabels are the node labels a cloud controller manager sets.
+var cloudLabels = []string{v1.LabelTopologyZone, v1.LabelTopologyRegion, v1.LabelInstanceTypeStable}
+
+type nodeSnapshot struct {
+	providerID string
+	addresses  string
+	labels     string
+}
+
+func snapshotNode(n *v1.Node) nodeSnapshot {
+	addrs := make([]string, 0, len(n.Status.Addresses))
+	for _, a := range n.Status.Addresses {
+		addrs = append(addrs, string(a.Type)+"="+a.Address)
+	}
+	labels := make([]string, 0, len(cloudLabels))
+	for _, k := range cloudLabels {
+		labels = append(labels, k+"="+n.Labels[k])
+	}
+	return nodeSnapshot{
+		providerID: n.Spec.ProviderID,
+		addresses:  strings.Join(addrs, ","),
+		labels:     strings.Join(labels, ","),
+	}
+}
+
+func foreignNodeDiff(before, after nodeSnapshot) string {
+	var diffs []string
+	if before.providerID != after.providerID {
+		diffs = append(diffs, fmt.Sprintf("provider ID %q -> %q", before.providerID, after.providerID))
+	}
+	if before.addresses != after.addresses {
+		diffs = append(diffs, fmt.Sprintf("addresses %q -> %q", before.addresses, after.addresses))
+	}
+	if before.labels != after.labels {
+		diffs = append(diffs, fmt.Sprintf("labels %q -> %q", before.labels, after.labels))
+	}
+	return strings.Join(diffs, "; ")
+}
+
+// stableForeignNodes returns the nodes of other providers that are Ready
+// and at least 30 minutes old, so that an autoscaler is unlikely to remove
+// them during the test.
+func stableForeignNodes(ctx context.Context, t *testing.T, kube kubernetes.Interface) map[string]nodeSnapshot {
+	nodes, err := kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := map[string]nodeSnapshot{}
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		if strings.HasPrefix(n.Spec.ProviderID, "cbws://") || n.Spec.ProviderID == "" {
+			continue
+		}
+		if readyStatus(n) != string(v1.ConditionTrue) || time.Since(n.CreationTimestamp.Time) < 30*time.Minute {
+			t.Logf("not checking node %s: not Ready or younger than 30 minutes", n.Name)
+			continue
+		}
+		others[n.Name] = snapshotNode(n)
+	}
+	return others
+}
+
+// deletedNodes returns the nodes the controller's lifecycle controller
+// logged that it deleted.
+func deletedNodes(t *testing.T, logPath string) []string {
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("reading the controller log: %v", err)
+	}
+	const marker = "deleting node since it is no longer present in cloud provider: "
+	var names []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if _, name, ok := strings.Cut(line, marker); ok {
+			names = append(names, strings.TrimSpace(name))
+		}
+	}
+	return names
 }
 
 func parseMetadata(t *testing.T, s string) []string {
@@ -145,20 +235,6 @@ func parseMetadata(t *testing.T, s string) []string {
 		kv = append(kv, strings.ToLower(k), v)
 	}
 	return kv
-}
-
-func otherNodes(ctx context.Context, t *testing.T, kube kubernetes.Interface) map[string]string {
-	nodes, err := kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	others := map[string]string{}
-	for _, n := range nodes.Items {
-		if !strings.HasPrefix(n.Spec.ProviderID, "cbws://") {
-			others[n.Name] = n.Spec.ProviderID
-		}
-	}
-	return others
 }
 
 // clusterInfo returns the API server endpoint and the CA public key hash that
@@ -231,8 +307,9 @@ func randomToken(t *testing.T, n int) string {
 }
 
 // startCCM builds the controller and runs it against the cluster until the
-// test ends. It uses the CBWS credentials of the test.
-func startCCM(ctx context.Context, t *testing.T, kubeconfig, project string) {
+// test ends, and returns the path of its log. It uses the CBWS credentials
+// of the test.
+func startCCM(ctx context.Context, t *testing.T, kubeconfig, project string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "ccm")
@@ -243,7 +320,7 @@ func startCCM(ctx context.Context, t *testing.T, kubeconfig, project string) {
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("project: %s\ndisableNodeNameFallback: true\n", project)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(dir, "ccm.log")
+	logPath = filepath.Join(dir, "ccm.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -277,69 +354,7 @@ func startCCM(ctx context.Context, t *testing.T, kubeconfig, project string) {
 			t.Logf("controller log (last %d lines):\n%s", len(lines), strings.Join(lines, "\n"))
 		}
 	})
-}
-
-// kubeadmJoinUserdata installs containerd and the kubelet and kubeadm of the
-// cluster's minor version when the image lacks them, and joins with the given
-// provider ID. Whatever creates the machine knows its provider ID, so the
-// join does not have to wait for the metadata service at boot.
-func kubeadmJoinUserdata(t *testing.T, providerID, version, endpoint, token, caHash string) string {
-	v := strings.TrimPrefix(version, "v")
-	if i := strings.IndexAny(v, "+-"); i >= 0 {
-		v = v[:i]
-	}
-	parts := strings.Split(v, ".")
-	if len(parts) < 3 {
-		t.Fatalf("unexpected cluster version %q", version)
-	}
-	minor := parts[0] + "." + parts[1]
-
-	return fmt.Sprintf(`#!/bin/bash
-set -eux
-PROVIDER_ID=%q
-
-swapoff -a
-modprobe overlay
-modprobe br_netfilter
-printf 'net.ipv4.ip_forward = 1\nnet.bridge.bridge-nf-call-iptables = 1\nnet.bridge.bridge-nf-call-ip6tables = 1\n' > /etc/sysctl.d/99-k8s.conf
-sysctl --system
-
-# Images built for Kubernetes nodes have all of this already.
-if ! command -v kubeadm >/dev/null || ! command -v kubelet >/dev/null; then
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y containerd apt-transport-https ca-certificates curl gpg
-mkdir -p /etc/containerd
-containerd config default > /etc/containerd/config.toml
-sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
-systemctl restart containerd
-
-mkdir -p /etc/apt/keyrings
-curl -fsSL https://pkgs.k8s.io/core:/stable:/v%[2]s/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v%[2]s/deb/ /' > /etc/apt/sources.list.d/kubernetes.list
-apt-get update
-apt-get install -y 'kubelet=%[3]s-*' 'kubeadm=%[3]s-*'
-fi
-kubeadm version -o short
-
-cat > /root/join.yaml <<J
-apiVersion: kubeadm.k8s.io/v1beta4
-kind: JoinConfiguration
-discovery:
-  bootstrapToken:
-    apiServerEndpoint: %[4]s
-    token: %[5]s
-    caCertHashes:
-      - %[6]s
-nodeRegistration:
-  kubeletExtraArgs:
-    - name: cloud-provider
-      value: external
-    - name: provider-id
-      value: $PROVIDER_ID
-J
-kubeadm join --config /root/join.yaml
-`, providerID, minor, v, endpoint, token, caHash)
+	return logPath
 }
 
 func hasAddress(n *v1.Node, typ v1.NodeAddressType) bool {

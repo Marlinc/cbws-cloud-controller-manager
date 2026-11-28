@@ -106,7 +106,7 @@ spec:
           operator: Exists
       containers:
         - name: cloud-controller-manager
-          image: ghcr.io/marlinc/cbws-cloud-controller-manager:latest
+          image: nl-ein.registry.cbws.cloud/playground/ccm/cbws-cloud-controller-manager:v0.1.0
           imagePullPolicy: IfNotPresent
           args:
             - --cloud-provider=cbws

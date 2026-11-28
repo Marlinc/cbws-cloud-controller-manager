@@ -79,11 +79,24 @@ Each controller logs errors for the nodes of the other. That is expected.
 1. Give the control-plane machines a service account with the permissions
    above.
 2. Run the kubelets with `--cloud-provider=external` and a provider ID.
-3. Apply the manifest:
+3. Apply the manifest of a release. It uses the image of that release:
 
    ```sh
-   kubectl apply -f deploy/cbws-cloud-controller-manager.yaml
+   kubectl apply -f https://raw.githubusercontent.com/Marlinc/cbws-cloud-controller-manager/v0.1.0/deploy/cbws-cloud-controller-manager.yaml
    ```
+
+The image is in a public repository of the CBWS registry, so pulling needs no
+login. CI publishes it as `:vX.Y.Z` for each release tag, and as `:main` and
+`:<commit>` for each commit on `main`. A release tag is never moved.
+
+### Releasing
+
+1. Set the image tag in `deploy/cbws-cloud-controller-manager.yaml` to the new
+   version, and merge that to `main`.
+2. Tag the commit with the version, such as `v0.1.0`, and push the tag.
+
+The tag runs all end-to-end tests. Only when they pass, the `publish` job
+checks that the manifest uses the tag's image and pushes it.
 
 The controller authenticates through the metadata service of the machine it
 runs on. To use a service account key instead, mount it and set
@@ -110,6 +123,11 @@ The end-to-end test creates a k3s cluster of two machines in a real CBWS
 project, deploys the controller, checks that both nodes are initialized,
 deletes the agent machine, and checks that its node is removed. See
 [`e2e/k3s_test.go`](e2e/k3s_test.go) for how to run it.
+[`TestKubeadm`](e2e/kubeadm_test.go) does the same with a kubeadm cluster: a
+control plane from `kubeadm init` and a worker that joins with a bootstrap
+token. Set `CBWS_KUBEADM_IMAGE` to an image with kubeadm and the kubelet
+installed (`{version}` becomes the Kubernetes version) to skip their
+installation.
 
 The [e2e workflow](.github/workflows/e2e.yml) runs it with workload identity
 federation. It needs these repository variables:
