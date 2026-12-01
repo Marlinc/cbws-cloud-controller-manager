@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/longrunning v1.5.0
 	github.com/google/uuid v1.6.0
 	go.cbws.cloud/api v0.121.0
-	go.cbws.cloud/sdk v0.34.0
+	go.cbws.cloud/sdk v0.35.0
 	golang.org/x/crypto v0.59.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
