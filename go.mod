@@ -5,8 +5,8 @@ go 1.26.8
 require (
 	cloud.google.com/go/longrunning v1.5.0
 	github.com/google/uuid v1.6.0
-	go.cbws.cloud/api v0.121.0
-	go.cbws.cloud/sdk v0.34.0
+	go.cbws.cloud/api v0.157.1
+	go.cbws.cloud/sdk v0.40.0
 	golang.org/x/crypto v0.59.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -102,6 +102,7 @@ require (
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
+	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
