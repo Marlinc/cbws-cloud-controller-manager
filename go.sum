@@ -164,6 +164,8 @@ github.com/xiang90/probing v0.0.0-20221125231312-a49e3df8f510 h1:S2dVYn90KE98chq
 github.com/xiang90/probing v0.0.0-20221125231312-a49e3df8f510/go.mod h1:UETIi67q53MR2AWcXfiuqkDkRtnGDLqkBTpCHuJHxtU=
 go.cbws.cloud/api v0.121.0 h1:/ZC7VHWqbaUG4R8aaZORhLQrxkrWssxoSys6lSPMpKM=
 go.cbws.cloud/api v0.121.0/go.mod h1:VZssstYW+/VnlSG9HV0uEaDvvYgaGnbsXu046nfxd+o=
+go.cbws.cloud/api v0.157.1 h1:8n6i46OCPFtaDJuIbe55LryRRCtUDBLfDCEsuLyJvWE=
+go.cbws.cloud/api v0.157.1/go.mod h1:Q1col2h+avOfl+NKYXugXq1xKM8sdQUIW6+iB2VjLqk=
 go.cbws.cloud/sdk v0.34.0 h1:jrsvdtqq57tNabJ+V8ukPFmJqeg5SjXACHogn5keSYc=
 go.cbws.cloud/sdk v0.34.0/go.mod h1:C0SyjwF8TPa7F8YS7qPwdUrHlPNNKrnpuxuAsAHXNKI=
 go.etcd.io/bbolt v1.5.0 h1:S7GAl7Fxv12yohbwFfIbQCGDWbQbtDGPET4P/bD4lxU=
@@ -236,6 +238,8 @@ golang.org/x/time v0.16.0 h1:vMb6ptszcQMkcwiRTAuNNU50gom6++Q/6gY2hDM6VDE=
 golang.org/x/time v0.16.0/go.mod h1:rVKOqvZeKvrDKTQiAHJ7wmwP0RzleSphoEA9RcdLA0s=
 gonum.org/v1/gonum v0.17.0 h1:VbpOemQlsSMrYmn7T2OUvQ4dqxQXU+ouZFQsZOx50z4=
 gonum.org/v1/gonum v0.17.0/go.mod h1:El3tOrEuMpv2UdMrbNlKEh9vd86bmQ6vqIcDwxEOc1E=
+google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 h1:CXq2XEi5aEyLjjPZIwqrmQH8ZY4ctUwK7uyAx3mjX/U=
+google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941/go.mod h1:3gK0ehnhP0V7/x3ypGoLyT3d0n6TSi/EcsphIjHrcz4=
 google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e h1:e789sLZjeTdc02ZCQGTSzHOu0fR73+dwPQVKUp67Z88=
 google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e/go.mod h1:vHV3wJM9WZyfV7GyB+OQGq5dWVrFwCDxapPK4WlRD88=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b h1:6WNWHZk91dp4gZ25642OALkuG1UVNZbwENJD19DnB8k=
